@@ -7,6 +7,7 @@
 #include "UIParticleSystemRendererItem.h"
 #include "Core/LGUIMesh/LGUIMeshComponent.h"
 #include "SLGUIParticleSystemUpdateAgentWidget.h"
+#include "NiagaraSystem.h"
 
 #define LOCTEXT_NAMESPACE "UIParticleSystem"
 
@@ -20,7 +21,7 @@ typedef FVector2D MyVector2;
 typedef FVector4 MyVector4;
 #endif
 
-UUIParticleSystem::UUIParticleSystem(const FObjectInitializer& ObjectInitializer):Super(ObjectInitializer)
+UUIParticleSystem::UUIParticleSystem(const FObjectInitializer& ObjectInitializer) : Super(ObjectInitializer)
 {
 	PrimaryComponentTick.bCanEverTick = false;
 	PrimaryComponentTick.bStartWithTickEnabled = false;
@@ -82,6 +83,7 @@ void UUIParticleSystem::SetRenderEntries()
 		}
 	}
 }
+
 void UUIParticleSystem::ActivateParticleSystem(bool Reset)
 {
 	if (ParticleSystemInstance.IsValid())
@@ -119,6 +121,7 @@ void UUIParticleSystem::TickComponent(float DeltaTime, ELevelTick TickType, FAct
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 }
+
 void UUIParticleSystem::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	Super::EndPlay(EndPlayReason);
@@ -173,7 +176,7 @@ void UUIParticleSystem::OnPaintUpdate()
 			auto scale3D = this->GetRelativeScale3D();
 			auto scale2D = MyVector2(scale3D.Y, scale3D.Z);
 			ParticleSystemInstance->SetTransformationForUIRendering(rootSpaceLocation2D, scale2D, this->GetRelativeRotation().Roll);
-			const int ParticleCountIncreaseAndDecrease = 50;//only recreate RenderResource when particle count increase or decrease N count, good for performance
+			const int ParticleCountIncreaseAndDecrease = 50; //only recreate RenderResource when particle count increase or decrease N count, good for performance
 			for (int i = 0; i < RenderEntries.Num(); i++)
 			{
 				auto UIMeshSection = UIParticleSystemRenderers[i]->GetMeshSection();
@@ -181,19 +184,19 @@ void UUIParticleSystem::OnPaintUpdate()
 				if (UIMeshSection.IsValid())
 				{
 					auto MeshSectionPtr = UIMeshSection.Pin();
-					ParticleSystemInstance->RenderUI(MeshSectionPtr.Get(), RenderEntries[i], layoutScale, locationOffset, bUseAlpha ? UIParticleSystemRenderers[i]->GetFinalAlpha01() : 1.0f, ParticleCountIncreaseAndDecrease);
-					if (MeshSectionPtr->prevVertexCount == MeshSectionPtr->vertices.Num() && MeshSectionPtr->prevIndexCount == MeshSectionPtr->triangles.Num())
+					if (FLGUIMeshSection* MeshSection = static_cast<FLGUIMeshSection*>(MeshSectionPtr.Get()))
 					{
-						if (MeshSectionPtr->prevVertexCount > 0 && MeshSectionPtr->prevIndexCount > 0)
+						ParticleSystemInstance->RenderUI(MeshSection, RenderEntries[i], layoutScale, locationOffset, bUseAlpha ? UIParticleSystemRenderers[i]->GetFinalAlpha01() : 1.0f, ParticleCountIncreaseAndDecrease);
+						if (MeshSection->prevVertexCount == MeshSection->vertices.Num() && MeshSection->prevIndexCount == MeshSection->triangles.Num())
 						{
-							UIMesh->UpdateMeshSectionData(MeshSectionPtr, true, 1);
+							UIMesh->UpdateMeshSectionRenderData(MeshSectionPtr, true, 1);
 						}
 					}
 					else
 					{
-						MeshSectionPtr->prevVertexCount = MeshSectionPtr->vertices.Num();
-						MeshSectionPtr->prevIndexCount = MeshSectionPtr->triangles.Num();
-						UIMesh->CreateMeshSectionData(MeshSectionPtr);
+						MeshSection->prevVertexCount = MeshSection->vertices.Num();
+						MeshSection->prevIndexCount = MeshSection->triangles.Num();
+						UIMesh->CreateRenderSectionRenderData(MeshSectionPtr);
 					}
 				}
 			}
@@ -214,6 +217,7 @@ void UUIParticleSystem::SetUseAlpha(bool value)
 		bUseAlpha = value;
 	}
 }
+
 void UUIParticleSystem::SetParticleSystemTemplate(UNiagaraSystem* value)
 {
 	if (ParticleSystem != value)

@@ -5,7 +5,12 @@
 #include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraRenderer.h"
 #include "Core/LGUIMesh/LGUIMeshComponent.h"
-#include "Core/LGUIIndexBuffer.h"
+
+#include "NiagaraSystemInstanceController.h"
+#include "NiagaraSystemInstance.h"
+#include "NiagaraEmitterInstance.h"
+#include "NiagaraDataSet.h"
+#include "NiagaraFunctionLibrary.h"
 
 //PRAGMA_DISABLE_OPTIMIZATION
 
@@ -41,31 +46,39 @@ ULGUIWorldParticleSystemComponent* ALGUIWorldParticleSystemActor::Emit(UNiagaraS
 
 void ULGUIWorldParticleSystemComponent::GetRenderEntries(TArray<FLGUINiagaraRendererEntry>& Renderers)
 {
-	if (!GetSystemInstance())
+	auto SystemCtrl = GetSystemInstanceController();
+	if (!SystemCtrl.IsValid())
 		return;
 
+	FNiagaraSystemInstance* SystemInst = SystemCtrl->GetSystemInstance_Unsafe();
+	if (!SystemInst)
+		return;
 	Renderers.Reset();
-	auto& Emitters = GetSystemInstance()->GetEmitters();
+	
+	auto Emitters = SystemInst->GetEmitters();
+	
 	for (TSharedRef<const FNiagaraEmitterInstance, ESPMode::ThreadSafe> EmitterInst : Emitters)
 	{
-		if (auto Emitter = EmitterInst->GetCachedEmitter())
+		const FVersionedNiagaraEmitter& VersionedEmitter = EmitterInst->GetVersionedEmitter();
+		
+		if (const FVersionedNiagaraEmitterData* EmitterData = VersionedEmitter.GetEmitterData())
 		{
-			if (Emitter->SimTarget == ENiagaraSimTarget::CPUSim)
+			if (EmitterData->SimTarget == ENiagaraSimTarget::CPUSim)
 			{
-				auto& Properties = Emitter->GetRenderers();
+				const auto& Properties = EmitterData->GetRenderers();
 
 				for (UNiagaraRendererProperties* Property : Properties)
 				{
-					if (Property->GetIsEnabled() && Property->IsSimTargetSupported(Emitter->SimTarget))
+					if (Property->GetIsEnabled() && Property->IsSimTargetSupported(EmitterData->SimTarget))
 					{
 						if (UNiagaraSpriteRendererProperties* SpriteRenderer = Cast<UNiagaraSpriteRendererProperties>(Property))
 						{
-							FLGUINiagaraRendererEntry NewEntry(Property, EmitterInst, Emitter, SpriteRenderer->Material);
+							FLGUINiagaraRendererEntry NewEntry(Property, EmitterInst, VersionedEmitter.Emitter, SpriteRenderer->Material);
 							Renderers.Add(NewEntry);
 						}
 						else if (UNiagaraRibbonRendererProperties* RibbonRenderer = Cast<UNiagaraRibbonRendererProperties>(Property))
 						{
-							FLGUINiagaraRendererEntry NewEntry(Property, EmitterInst, Emitter, RibbonRenderer->Material);
+							FLGUINiagaraRendererEntry NewEntry(Property, EmitterInst, VersionedEmitter.Emitter, RibbonRenderer->Material);
 							Renderers.Add(NewEntry);
 						}
 					}
@@ -88,7 +101,7 @@ void ULGUIWorldParticleSystemComponent::SetTransformationForUIRendering(MyVector
 
 void ULGUIWorldParticleSystemComponent::RenderUI(FLGUIMeshSection* UIMeshSection, FLGUINiagaraRendererEntry RendererEntry, float ScaleFactor, MyVector2 LocationOffset, float Alpha01, const int ParticleCountIncreaseAndDecrease)
 {
-	if (!GetSystemInstance())
+	if (!GetSystemInstanceController().IsValid())
 		return;
 
 	if (UNiagaraSpriteRendererProperties* SpriteRenderer = Cast<UNiagaraSpriteRendererProperties>(RendererEntry.RendererProperties))
@@ -123,8 +136,9 @@ void ULGUIWorldParticleSystemComponent::AddSpriteRendererData(FLGUIMeshSection* 
 	FRotator ComponentRotation = this->GetRelativeRotation();
 	float ComponentPitchRadians = FMath::DegreesToRadians(ComponentRotation.Pitch);
 
-	FNiagaraDataSet& DataSet = EmitterInst->GetData();
-	FNiagaraDataBuffer& ParticleData = DataSet.GetCurrentDataChecked();
+	const FNiagaraDataSet& DataSet = EmitterInst->GetParticleData();
+	const FNiagaraDataBuffer& ParticleData = DataSet.GetCurrentDataChecked();
+	
 	const int32 ParticleCount = ParticleData.GetNumInstances();
 
 	int VertexCount = ParticleCount * 4;
@@ -142,13 +156,17 @@ void ULGUIWorldParticleSystemComponent::AddSpriteRendererData(FLGUIMeshSection* 
 	IndexData.SetNumZeroed(NewTotalIndexCount);
 	if (IndexData.Num() > IndexCount)//set not required triangle index to zero
 	{
-		FMemory::Memzero(((uint8*)IndexData.GetData()) + IndexCount * sizeof(FLGUIIndexType), (IndexData.Num() - IndexCount) * sizeof(FLGUIIndexType));
+		FMemory::Memzero(((uint8*)IndexData.GetData()) + IndexCount * sizeof(FLGUIMeshIndexBufferType), (IndexData.Num() - IndexCount) * sizeof(FLGUIMeshIndexBufferType));
 	}
 
 	if (ParticleCount < 1)
 		return;
 
-	bool LocalSpace = EmitterInst->GetCachedEmitter()->bLocalSpace;
+	bool LocalSpace = false;
+	if (const FVersionedNiagaraEmitterData* EmitterData = EmitterInst->GetVersionedEmitter().GetEmitterData())
+	{
+		LocalSpace = EmitterData->bLocalSpace;
+	}
 
 	//const float FakeDepthScaler = 1 / WidgetProperties->FakeDepthScaleDistance;
 
@@ -344,8 +362,9 @@ void ULGUIWorldParticleSystemComponent::AddRibbonRendererData(FLGUIMeshSection* 
 	FVector ComponentScale = GetRelativeScale3D();
 	FRotator ComponentRotation = GetRelativeRotation();
 
-	FNiagaraDataSet& DataSet = EmitterInst->GetData();
-	FNiagaraDataBuffer& ParticleData = DataSet.GetCurrentDataChecked();
+	const FNiagaraDataSet& DataSet = EmitterInst->GetParticleData();
+	const FNiagaraDataBuffer& ParticleData = DataSet.GetCurrentDataChecked();
+	
 	const int32 ParticleCount = ParticleData.GetNumInstances();
 
 	auto& VertexData = UIMeshSection->vertices;
@@ -356,7 +375,7 @@ void ULGUIWorldParticleSystemComponent::AddRibbonRendererData(FLGUIMeshSection* 
 	if (ParticleCount < 2)
 		return;
 
-	const auto SortKeyReader = RibbonRenderer->SortKeyDataSetAccessor.GetReader(DataSet);
+	const auto SortKeyReader = FNiagaraDataSetAccessor<float>::CreateReader(DataSet, RibbonRenderer->RibbonLinkOrderBinding.GetDataSetBindableVariable().GetName());
 
 	const auto PositionData = RibbonRenderer->PositionDataSetAccessor.GetReader(DataSet);
 	const auto ColorData = FNiagaraDataSetAccessor<FLinearColor>::CreateReader(DataSet, RibbonRenderer->ColorBinding.GetDataSetBindableVariable().GetName());
@@ -386,6 +405,7 @@ void ULGUIWorldParticleSystemComponent::AddRibbonRendererData(FLGUIMeshSection* 
 		return temp < 0;
 	};
 
+	
 	auto GenerateLinePoint = [AngleLargerThanPi](const MyVector2& InCurrentPoint, const MyVector2& InPrevPoint, const MyVector2& InNextPoint
 		, float InLineLeftWidth, float InLineRightWidth
 		, MyVector2& OutPosA, MyVector2& OutPosB
@@ -416,7 +436,12 @@ void ULGUIWorldParticleSystemComponent::AddRibbonRendererData(FLGUIMeshSection* 
 		}
 	};
 
-	const bool LocalSpace = EmitterInst->GetCachedEmitter()->bLocalSpace;
+	bool LocalSpace = false;
+	if (const FVersionedNiagaraEmitterData* EmitterData = EmitterInst->GetVersionedEmitter().GetEmitterData())
+	{
+		LocalSpace = EmitterData->bLocalSpace;
+	}
+	
 	const bool FullIDs = RibbonFullIDData.IsValid();
 	const bool MultiRibbons = FullIDs;
 
@@ -612,7 +637,7 @@ void ULGUIWorldParticleSystemComponent::AddRibbonRendererData(FLGUIMeshSection* 
 		AddRibbonVerts(SortedIndices, VertexCount, IndexCount);
 		if (IndexData.Num() > IndexCount)
 		{
-			FMemory::Memzero((void*)(IndexData.GetData() + IndexCount), (IndexData.Num() - IndexCount) * sizeof(FLGUIIndexType));
+			FMemory::Memzero((void*)(IndexData.GetData() + IndexCount), (IndexData.Num() - IndexCount) * sizeof(FLGUIMeshIndexBufferType));
 		}
 	}
 	else
@@ -639,7 +664,7 @@ void ULGUIWorldParticleSystemComponent::AddRibbonRendererData(FLGUIMeshSection* 
 			}
 			if (IndexData.Num() > IndexCount)
 			{
-				FMemory::Memzero(((uint8*)IndexData.GetData()) + IndexCount * sizeof(FLGUIIndexType), (IndexData.Num() - IndexCount) * sizeof(FLGUIIndexType));
+				FMemory::Memzero(((uint8*)IndexData.GetData()) + IndexCount * sizeof(FLGUIMeshIndexBufferType), (IndexData.Num() - IndexCount) * sizeof(FLGUIMeshIndexBufferType));
 			}
 		}
 	}

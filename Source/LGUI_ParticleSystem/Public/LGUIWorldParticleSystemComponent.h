@@ -7,6 +7,7 @@
 #include "LGUIWorldParticleSystemComponent.generated.h"
 
 #if ENGINE_MAJOR_VERSION >= 5
+class UNiagaraRendererProperties;
 typedef FVector3f MyVector3;
 typedef FVector2f MyVector2;
 typedef FVector4f MyVector4;
